@@ -1,6 +1,6 @@
 [package]
 name = "tockola"
-version = "0.0.1"
+version = "0.0.2"
 description = "Cron-powered GUI for Windows Task Scheduler"
 authors = ["Tockola contributors"]
 license = "MIT"
