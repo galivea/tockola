@@ -6,6 +6,12 @@
   color: #2f3742;
   background: #f2f4f8;
   -webkit-font-smoothing: antialiased;
+
+  /* Window chrome is a fixed layer of its own. With decorations:false the title
+     bar owns dragging and the window buttons, so no dialog may cover it. Every
+     full-screen overlay starts below --titlebar-h and sits below --z-chrome. */
+  --titlebar-h: 32px;
+  --z-chrome: 1000;
 }
 
 * {

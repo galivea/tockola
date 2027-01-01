@@ -17,6 +17,7 @@
     onRun,
     onStop,
     onHistory,
+    onCopy,
     onEdit,
     onRemove,
     onUpdateInfo,
@@ -39,6 +40,7 @@
     run: (row) => onRun?.(row),
     stop: (row) => onStop?.(row),
     history: (row) => onHistory?.(row),
+    copy: (row) => onCopy?.(row),
     edit: (row) => onEdit?.(row),
     remove: (row) => onRemove?.(row),
     // Inline cell editing: only the one changed field is submitted, the rest is sent
@@ -75,11 +77,12 @@
     { id: "state", label: t("grid.colState"), header: { cell: SortHeaderCell }, width: 76, cell: StateCell },
     { id: "nextRun", label: t("grid.colNextRun"), header: { cell: SortHeaderCell }, width: 150, cell: NextRunCell },
     { id: "enabled", header: t("grid.colEnabled"), width: 76, cell: EnableCell },
-    // Run -> History -> Edit -> Delete: what you actually do to a task, most
-    // frequent first. Edit used to lead this group, but reading state comes
-    // before changing it
+    // Run -> History -> Copy -> Edit -> Delete: what you actually do to a task,
+    // most frequent first. Copy sits directly left of Edit because both open the
+    // same form; duplicating is a variation of editing, not of running
     { id: "run", header: t("grid.colRun"), width: 58, cell: IconButtonCell },
     { id: "history", header: t("grid.colHistory"), width: 58, cell: IconButtonCell },
+    { id: "copy", header: t("grid.colCopy"), width: 58, cell: IconButtonCell },
     { id: "edit", header: t("grid.colEdit"), width: 58, cell: IconButtonCell },
     { id: "remove", header: t("grid.colRemove"), width: 58, cell: IconButtonCell },
   ]);
@@ -90,6 +93,7 @@
       id: `${t.path}|${t.name}`,
       group: t.path ?? "\\",
       edit: "",
+      copy: "",
       run: "",
       history: "",
       remove: "",
@@ -109,14 +113,14 @@
   //    window, wide columns, no empty gap on the right; narrow window, the same
   //    proportions squeezed down to the floors below, and only then a
   //    scrollbar.
-  const IDS = ["name", "state", "nextRun", "enabled", "run", "history", "edit", "remove"];
+  const IDS = ["name", "state", "nextRun", "enabled", "run", "history", "copy", "edit", "remove"];
   const AUTO = ["name", "state", "nextRun"];
   // Measured text has no idea what a column is for: a list of one-word task
   // names would come back barely wider than the header.
-  const FLOOR = { name: 160, state: 76, nextRun: 120, enabled: 76, run: 58, history: 58, edit: 58, remove: 58 };
+  const FLOOR = { name: 160, state: 76, nextRun: 120, enabled: 76, run: 58, history: 58, copy: 58, edit: 58, remove: 58 };
   // Where shrinking stops. A name you cannot read or an icon button you cannot
   // hit is worse than a scrollbar.
-  const MIN = { name: 120, state: 60, nextRun: 90, enabled: 60, run: 44, history: 44, edit: 44, remove: 44 };
+  const MIN = { name: 120, state: 60, nextRun: 90, enabled: 60, run: 44, history: 44, copy: 44, edit: 44, remove: 44 };
   // Measuring every row would be a waste on a long list; anything past this
   // many rows cannot widen a column the eye would notice anyway.
   const MEASURE_ROWS = 200;

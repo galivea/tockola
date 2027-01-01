@@ -10,6 +10,53 @@ export function normalizePath(path) {
   return p.replace(/\\\\+/g, "\\");
 }
 
+/** Whether `path` is `group` itself or lives beneath it. Both sides are
+ * normalized (trailing backslash guaranteed), so startsWith is a segment-safe
+ * test: "\\a\\" must not match "\\ab\\". The root "\\" contains everything. */
+export function isPathUnder(path, group) {
+  const g = normalizePath(group);
+  const p = normalizePath(path);
+  return g === "\\" || p === g || p.startsWith(g);
+}
+
+/** Drop entries already covered by a broader entry (a parent covers its
+ * children), so persisted group rules stay minimal. */
+export function compactGroups(list) {
+  const paths = [...new Set((Array.isArray(list) ? list : []).map(normalizePath))];
+  return paths.filter((p) => !paths.some((o) => o !== p && isPathUnder(p, o)));
+}
+
+/** Whether a folder path is covered by any of the given rules. */
+export function groupCovered(path, rules) {
+  const p = normalizePath(path);
+  return compactGroups(rules).some((g) => isPathUnder(p, g));
+}
+
+/** Whether a task is shown by the current selection rules.
+ *
+ * `groups` / `excluded` are folder-path rules, not task snapshots: a task
+ * created after the folder was ticked is matched by its path alone. `tasks`
+ * holds only individually ticked tasks. No rules at all means "show all". */
+export function isTaskSelected(task, selection) {
+  const sel = selection ?? {};
+  const groups = compactGroups(sel.groups);
+  const excluded = compactGroups(sel.excluded);
+  const tasks = Array.isArray(sel.tasks) ? sel.tasks : [];
+  if (!groups.length && !tasks.length) return true;
+  const p = normalizePath(task?.path);
+  const covered = groups.some((g) => isPathUnder(p, g));
+  const ruledOut = excluded.some((g) => isPathUnder(p, g));
+  const exact = tasks.some(
+    (t) =>
+      t &&
+      typeof t.name === "string" &&
+      !!t.name &&
+      t.name === task?.name &&
+      normalizePath(t.path) === p
+  );
+  return (covered && !ruledOut) || exact;
+}
+
 export function joinPath(parent, name) {
   return normalizePath(normalizePath(parent) + name);
 }

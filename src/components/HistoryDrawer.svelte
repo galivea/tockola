@@ -174,7 +174,9 @@
      stays clickable, so tasks can be inspected one by one */
   .drawer {
     position: fixed;
-    top: 0;
+    /* Leave the window title bar clear so dragging and the window buttons
+       keep working while the drawer is open. */
+    top: var(--titlebar-h, 32px);
     right: 0;
     bottom: 0;
     /* History is a four-column table (level / time / event ID / task category); at 420 the

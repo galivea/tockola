@@ -138,11 +138,16 @@
 
 <style>
   .titlebar {
+    /* Window chrome sits above every dialog. Without this a full-screen overlay
+       swallows the mousedown that calls startDragging(), leaving the window
+       immovable and the window buttons unreachable. */
+    position: relative;
+    z-index: var(--z-chrome, 1000);
     flex: none;
     display: flex;
     align-items: center;
     gap: 14px;
-    height: 32px;
+    height: var(--titlebar-h, 32px);
     padding-left: 12px;
     background: #f2f4f8;
     /* select() calls preventDefault on mousedown; dragging the window has to stay ours */

@@ -114,3 +114,29 @@ test.describe("左栏宽度", () => {
     expect(await sidebarWidth(page)).toBe(300);
   });
 });
+
+// The frameless window drags from a DOM title bar. Assert the real hit target
+// while the full-screen editor is open, not just CSS declarations: a future
+// z-index change or a new overlay must not make the window immovable again.
+test.describe("window chrome", () => {
+  test("title bar stays reachable on the new-task page", async ({ page }) => {
+    await page.locator('[data-testid="create-task"]').click();
+    await page.locator('[role="dialog"]').first().waitFor();
+
+    const state = await page.evaluate(() => {
+      const bar = document.querySelector(".titlebar");
+      const mask = document.querySelector(".mask");
+      const hit = document.elementFromPoint(200, 12);
+      return {
+        zBar: Number(getComputedStyle(bar).zIndex),
+        zMask: Number(getComputedStyle(mask).zIndex),
+        maskTop: Math.round(mask.getBoundingClientRect().top),
+        hitIsTitleBar: Boolean(hit?.closest(".titlebar")),
+      };
+    });
+
+    expect(state.zBar).toBeGreaterThan(state.zMask);
+    expect(state.maskTop).toBe(32);
+    expect(state.hitIsTitleBar).toBe(true);
+  });
+});

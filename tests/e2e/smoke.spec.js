@@ -36,7 +36,7 @@ test.describe("页面结构", () => {
 test.describe("列表列结构", () => {
   test("表头与 Windows 原生一致", async ({ page }) => {
     const headers = await headerTexts(page);
-    for (const h of ["任务名称", "状态", "下次运行时间", "启用", "编辑", "运行", "历史", "删除"]) {
+    for (const h of ["任务名称", "状态", "下次运行时间", "启用", "复制", "编辑", "运行", "历史", "删除"]) {
       expect(headers.some((t) => t?.includes(h)), `表头应包含「${h}」`).toBe(true);
     }
   });
@@ -49,9 +49,10 @@ test.describe("列表列结构", () => {
     expect(idx[1]).toBeLessThan(idx[2]);
   });
 
-  test("行内操作列顺序为 运行→历史→编辑→删除（按列 id 比，不比文字）", async ({ page }) => {
+  test("行内操作列顺序为 运行→历史→复制→编辑→删除（按列 id 比，不比文字）", async ({ page }) => {
     const ids = await headerIds(page);
-    const keys = ["run", "history", "edit", "remove"];
+    // 复制紧贴编辑左侧：两者都打开同一个表单，只是保存时一个新建、一个改写
+    const keys = ["run", "history", "copy", "edit", "remove"];
     const idx = keys.map((k) => ids.indexOf(`:${k}`));
     keys.forEach((k, i) => {
       expect(idx[i], `列 id 里要有 :${k}，实际：${ids.join(",")}`).toBeGreaterThanOrEqual(0);
@@ -75,7 +76,7 @@ test.describe("列表列结构", () => {
 });
 
 test.describe("操作按钮", () => {
-  for (const action of ["edit", "run", "history", "remove"]) {
+  for (const action of ["copy", "edit", "run", "history", "remove"]) {
     test(`「${action}」按钮渲染并带悬浮提示`, async ({ page }) => {
       const btn = page.locator(`button[data-action="${action}"]`).first();
       await expect(btn).toBeVisible();
@@ -83,8 +84,8 @@ test.describe("操作按钮", () => {
     });
   }
 
-  test("每行四个操作按钮，一按钮一列", async ({ page }) => {
-    await expect(rows(page).first().locator("button[data-action]")).toHaveCount(4);
+  test("每行五个操作按钮，一按钮一列", async ({ page }) => {
+    await expect(rows(page).first().locator("button[data-action]")).toHaveCount(5);
   });
 });
 

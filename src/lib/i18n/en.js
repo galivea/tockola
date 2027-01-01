@@ -633,6 +633,14 @@ export default {
     done: "Done",
   },
 
+  // Labels pushed to the native system tray menu
+  tray: {
+    show: "Show Window",
+    hide: "Hide Window",
+    quit: "Quit Tockola",
+    language: "Language",
+  },
+
   // The three buttons the window draws itself
   winctl: {
     minimize: "Minimize",
@@ -797,6 +805,8 @@ export default {
 
     titleEdit: "Edit task",
     titleNew: "New task",
+    copySuffix: " (copy)",
+    copyFrom: "Copied from {name}",
     loadFailed: "Failed to load",
     probeFailed: "Could not read the next run times",
     notLoaded: "The configuration has not finished loading, please retry (",
@@ -1056,6 +1066,7 @@ export default {
     colState: "Status",
     colNextRun: "Next run time",
     colEnabled: "Enabled",
+    colCopy: "Copy",
     colEdit: "Edit",
     colRun: "Run",
     colHistory: "History",
@@ -1068,6 +1079,7 @@ export default {
     editHint: "Ctrl+Enter to save · Esc to cancel",
     enableOn: "Enabled, click to disable",
     enableOff: "Disabled, click to enable",
+    actCopy: "Duplicate",
     actEdit: "Edit",
     actRun: "Run",
     actHistory: "History",

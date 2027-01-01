@@ -8,6 +8,7 @@
 
   // One button per column: column.id decides the icon, the tooltip and the behaviour
   const META = {
+    copy: { icon: "copy", label: () => t("cell.actCopy") },
     edit: { icon: "edit", label: () => t("cell.actEdit") },
     run: { icon: "run", label: () => t("cell.actRun") },
     history: { icon: "history", label: () => t("cell.actHistory") },
@@ -15,8 +16,8 @@
   };
 
   // Run and stop share one slot: once the state is Running this cell becomes Stop
-  // instead of taking a column of its own — the action column already holds four
-  // buttons and a fifth would burst it.
+  // instead of taking a column of its own — the action group is already five
+  // buttons wide and a sixth would squeeze the name column.
   const stopping = $derived(column.id === "run" && row.state === "Running");
   const meta = $derived(
     stopping

@@ -2,6 +2,7 @@
   import Icon from "./icons/Icon.svelte";
   import TaskTreeNode from "./TaskTreeNode.svelte";
   import { t } from "../lib/i18n/index.svelte.js";
+  import { groupCovered, isPathUnder } from "../lib/utils.js";
 
   let {
     node,
@@ -34,6 +35,7 @@
   const isRoot = $derived(depth === 0);
 
   const groups = $derived(Array.isArray(selection.groups) ? selection.groups : []);
+  const excluded = $derived(Array.isArray(selection.excluded) ? selection.excluded : []);
   const pickedTasks = $derived(Array.isArray(selection.tasks) ? selection.tasks : []);
 
   // One walk collects "every descendant folder path + every descendant task". When
@@ -52,16 +54,32 @@
   }
   const subtree = $derived(walk(node, showTasks));
 
-  // Ticking a folder means ticking every task beneath it, so the state of a row is
-  // judged by its "tasks", not its "path": all ticked -> checked, some -> indeterminate,
-  // none -> unchecked. (An empty folder has no tasks to judge, so it falls back to
-  // whether it was ticked directly.)
-  const pickedInSubtree = $derived(subtree.tasks.filter(taskChecked).length);
-  const checked = $derived(
-    groups.includes(path) &&
-      (subtree.tasks.length === 0 || pickedInSubtree === subtree.tasks.length)
+  // A ticked folder is a rule covering its whole subtree, so checkbox state is
+  // derived from path rules plus the current tree — never from a saved task
+  // snapshot. Tasks created after the tick therefore show up as ticked at once.
+  // The visibility dialog (showTasks=false) keeps its own exact-path model.
+  const covered = $derived(showTasks ? groupCovered(path, groups) : groups.includes(path));
+  const ruledOut = $derived(showTasks ? groupCovered(path, excluded) : false);
+  const excludedBelow = $derived(
+    showTasks && excluded.some((e) => e !== path && isPathUnder(e, path))
   );
-  const partial = $derived(!checked && pickedInSubtree > 0);
+  const checked = $derived(covered && !ruledOut && !excludedBelow);
+
+  function taskChecked(t) {
+    return (
+      (covered && !ruledOut) ||
+      pickedTasks.some((x) => x.path === t.path && x.name === t.name)
+    );
+  }
+
+  const partial = $derived(
+    !checked &&
+      showTasks &&
+      (subtree.tasks.some(taskChecked) ||
+        subtree.dirs.some(
+          (d) => d !== path && groupCovered(d, groups) && !groupCovered(d, excluded)
+        ))
+  );
 
   function toggleGroup(next) {
     onToggleGroup?.(
@@ -74,9 +92,6 @@
   function pick() {
     toggleGroup(!checked);
   }
-
-  const taskChecked = (t) =>
-    pickedTasks.some((x) => x.path === t.path && x.name === t.name);
 
   // indeterminate is a DOM property; written in the template it becomes an attribute
   // (always true), so it has to be assigned by hand

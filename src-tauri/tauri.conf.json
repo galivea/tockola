@@ -20,18 +20,27 @@
         "minHeight": 620,
         "resizable": true,
         "center": true,
+        "visible": true,
         "decorations": false,
         "shadow": true
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self' customprotocol: asset:",
+        "connect-src": "ipc: http://ipc.localhost http://localhost:1424 ws://localhost:1424",
+        "img-src": "'self' asset: http://asset.localhost blob: data:",
+        "style-src": "'self' 'unsafe-inline'",
+        "font-src": "'self' data:"
+      },
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
+    "publisher": "Galivea",
     "license": "MIT",
     "icon": [
       "icons/32x32.png",

@@ -40,9 +40,23 @@
   // entries ("General" / "Run settings"), which only forced people to guess which
   // bucket their change belonged to — sections already have anchors on the left to
   // jump to, so splitting bought nothing.
-  let { task = null, defaultPath = "\\", groupTree = null, onClose, onSaved } = $props();
+  let {
+    task = null,
+    source = null,
+    initialName = "",
+    defaultPath = "\\",
+    groupTree = null,
+    onClose,
+    onSaved,
+  } = $props();
 
   const isEdit = $derived(!!task);
+  // Copying is a *create*: the form is the new-task form (empty originalName on
+  // save), but its five sections are read from the source task instead of starting
+  // from defaults. Props are fixed for the lifetime of this dialog — App remounts
+  // it per open — so plain constants are enough here.
+  const isCopy = !task && !!source;
+  const ref = task ?? source;
   // Anchors follow the underlying data source: each top-level XML node is one fetch
   // unit, so each gets an anchor. Conditions (idle / power / network) read as
   // "conditions" in the UI but live under <Settings> and arrive in the same fetch as
@@ -94,8 +108,10 @@
   // Dialog that adds triggers in bulk (cron)
   let cronOpen = $state(false);
 
-  let name = $state(untrack(() => task?.name ?? ""));
-  let path = $state(untrack(() => task?.path ?? normalizePath(defaultPath)));
+  // A copy gets a fresh name from App (unique within the folder); reusing the
+  // source name would register over the source task itself.
+  let name = $state(untrack(() => initialName || task?.name || ""));
+  let path = $state(untrack(() => ref?.path ?? normalizePath(defaultPath)));
   let cfg = $state(defaultConfig());
   // "More" starts collapsed: author / source / version / documentation / security
   // descriptor are all "nice to have, works without" metadata, and the room they take
@@ -116,8 +132,9 @@
   // Fetch function per section: each one only reads its own slice
   const loaders = {
     identity: async () => {
-      const d = await api.getTaskSection(task.name, task.path, "registration");
-      if (d?.name) name = d.name;
+      const d = await api.getTaskSection(ref.name, ref.path, "registration");
+      // Keep the generated copy name; the source's name belongs to the source.
+      if (!isCopy && d?.name) name = d.name;
       if (d?.path) path = d.path;
       cfg.registration.description = d?.description ?? "";
       cfg.registration.author = d?.author ?? "";
@@ -125,32 +142,33 @@
       cfg.registration.source = d?.source ?? "";
       cfg.registration.version = d?.version ?? "";
       cfg.registration.documentation = d?.documentation ?? "";
-      // Nodes this tool cannot recognise: not lost, but the UI has to say so
-      unsupportedNodes = Array.isArray(d?.unsupported) ? d.unsupported : [];
+      // Unrecognised nodes are preserved on *edit*. A copy starts from the form's
+      // own config, so there is nothing to preserve — don't show a stale warning.
+      unsupportedNodes = isCopy ? [] : Array.isArray(d?.unsupported) ? d.unsupported : [];
     },
     triggers: async () => {
-      const d = await api.getTaskSection(task.name, task.path, "triggers");
+      const d = await api.getTaskSection(ref.name, ref.path, "triggers");
       cfg.triggers = normalizeConfig({
         ...defaultConfig(),
         triggers: Array.isArray(d) ? d : [],
       }).triggers;
     },
     actions: async () => {
-      const d = await api.getTaskSection(task.name, task.path, "actions");
+      const d = await api.getTaskSection(ref.name, ref.path, "actions");
       cfg.actions = normalizeConfig({
         ...defaultConfig(),
         actions: Array.isArray(d) ? d : [],
       }).actions;
     },
     settings: async () => {
-      const d = await api.getTaskSection(task.name, task.path, "settings");
+      const d = await api.getTaskSection(ref.name, ref.path, "settings");
       cfg.settings = normalizeConfig({
         ...defaultConfig(),
         settings: d && typeof d === "object" ? d : {},
       }).settings;
     },
     principal: async () => {
-      const d = await api.getTaskSection(task.name, task.path, "principal");
+      const d = await api.getTaskSection(ref.name, ref.path, "principal");
       cfg.principal = normalizeConfig({
         ...defaultConfig(),
         principal: d && typeof d === "object" ? d : {},
@@ -177,15 +195,16 @@
       .getTaskCapability()
       .then((c) => (capability = c))
       .catch(() => (capability = null));
-    if (!isEdit) {
-      // Creating: there is nothing to read, every section starts from defaults
+    if (!isEdit && !isCopy) {
+      // Creating from scratch: there is nothing to read, every section starts
+      // from defaults
       for (const s of SECTIONS) status[s.id] = "ready";
       return;
     }
-    // The sections this mode needs are requested together and never wait for each
-    // other; the rest stay idle (unread) and ensureLoaded fills them in before
-    // saving. They must not be faked as ready, or defaults would overwrite the
-    // real configuration.
+    // Editing and copying both read the source task's configuration. Each section
+    // requests its own slice concurrently and renders as it lands. `busy` keeps
+    // Save disabled until all five are ready, so a half-loaded copy can never be
+    // submitted with defaults mixed in.
     loadIds.forEach((id) => loadSection(id));
   });
 
@@ -495,9 +514,9 @@
     }
     saving = true;
     try {
-      // Sections such as identity / triggers / actions are not read in "General";
-      // fill them in before submit
-      if (isEdit) await ensureLoaded();
+      // A copy reads the same five sections as an edit; never submit a form whose
+      // source configuration has not finished loading.
+      if (isEdit || isCopy) await ensureLoaded();
       // Triggers and actions are the two things a task cannot run without: missing
       // either one stops the save and jumps to that section
       const bad = validateForSave(cfg, SECTIONS.map((s) => s.id));
@@ -612,7 +631,12 @@
 <div class="mask" role="presentation" onclick={(e) => e.target === e.currentTarget && onClose?.()}>
   <div class="dialog" role="dialog" aria-modal="true" aria-label={title}>
     <header>
-      <h3>{title}</h3>
+      <div class="head-title">
+        <h3>{title}</h3>
+        {#if isCopy}
+          <span class="copy-from" data-testid="copy-from">{tr("editor.copyFrom", { name: source.name })}</span>
+        {/if}
+      </div>
       <button class="close" type="button" onclick={() => onClose?.()}>×</button>
     </header>
 
@@ -1422,7 +1446,11 @@
 <style>
   .mask {
     position: fixed;
-    inset: 0;
+    /* Keep the window title bar clear: it owns dragging and the window buttons. */
+    top: var(--titlebar-h, 32px);
+    right: 0;
+    bottom: 0;
+    left: 0;
     background: rgba(24, 33, 46, 0.42);
     display: flex;
     align-items: center;
@@ -1432,10 +1460,10 @@
 
   /* There are many settings, so the dialog fills the screen instead of scrolling inside a small window */
   .dialog {
-    width: 100vw;
-    max-width: 100vw;
-    height: 100vh;
-    max-height: 100vh;
+    /* Fill the content layer (the mask already starts below the title bar).
+       100vh here would overflow by the title bar height and clip the footer. */
+    width: 100%;
+    height: 100%;
     background: #fff;
     border-radius: 0;
     box-shadow: none;
@@ -1452,7 +1480,16 @@
     border-bottom: 1px solid #e8edf4;
   }
 
-  h3 { margin: 0; font-size: 15px; color: #22303f; }
+  h3 { margin: 0; font-size: 15px; color: #22303f; flex: none; }
+
+  .head-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  .copy-from {
+    font-size: 12px;
+    color: #7a8798;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   .close {
     border: none; background: none; font-size: 20px; line-height: 1;

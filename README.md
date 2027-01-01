@@ -165,7 +165,9 @@ administrator** to reach them, otherwise they come back as a permission error.
    the preview → **Save**
 4. Back in the list: run it once, switch it off, or open its run history
 
-Editing an existing task opens the same page with the same controls.
+Editing an existing task opens the same page with the same controls. **Copy**, the
+button to its left, opens that page already filled in from the task — give the
+copy its own name and save it as a separate task. The original stays untouched.
 
 ## License
 

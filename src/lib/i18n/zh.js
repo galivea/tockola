@@ -531,6 +531,14 @@ export default {
     done: "完成",
   },
 
+  // 推送给原生托盘菜单的文案
+  tray: {
+    show: "显示窗口",
+    hide: "隐藏窗口",
+    quit: "退出 Tockola",
+    language: "语言",
+  },
+
   // 自绘标题栏的三个按钮
   winctl: {
     minimize: "最小化",
@@ -689,6 +697,8 @@ export default {
 
     titleEdit: "修改任务",
     titleNew: "新建任务",
+    copySuffix: "（副本）",
+    copyFrom: "已从「{name}」复制",
     loadFailed: "读取失败",
     probeFailed: "无法读取接下来的运行时刻",
     notLoaded: "配置读取未完成，请重试（",
@@ -944,6 +954,7 @@ export default {
     colState: "状态",
     colNextRun: "下次运行时间",
     colEnabled: "启用",
+    colCopy: "复制",
     colEdit: "编辑",
     colRun: "运行",
     colHistory: "历史",
@@ -956,6 +967,7 @@ export default {
     editHint: "Ctrl+Enter 保存 · Esc 取消",
     enableOn: "已启用，点击禁用",
     enableOff: "已禁用，点击启用",
+    actCopy: "复制",
     actEdit: "编辑",
     actRun: "运行",
     actHistory: "历史",

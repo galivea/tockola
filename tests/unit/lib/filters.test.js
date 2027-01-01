@@ -24,21 +24,21 @@ describe("默认值与归一化", () => {
     const f = defaultFilters();
     expect(f.name).toBe("");
     expect(f.enabled).toBe("all");
-    expect(f.selection).toEqual({ groups: [], tasks: [] });
+    expect(f.selection).toEqual({ groups: [], excluded: [], tasks: [] });
     expect(f.expanded).toEqual(["\\"]);
     expect(f.treeScroll).toBe(0);
   });
 
   it("归一化会补齐缺失字段，不会因为旧数据少一个键就崩", () => {
     expect(normalizeFilters(null).expanded).toEqual(["\\"]);
-    expect(normalizeFilters({}).selection).toEqual({ groups: [], tasks: [] });
+    expect(normalizeFilters({}).selection).toEqual({ groups: [], excluded: [], tasks: [] });
     expect(normalizeFilters({ name: 123 }).name).toBe("");
     expect(normalizeFilters({ enabled: "weird" }).enabled).toBe("all");
   });
 
   it("勾选的任务项缺少 name 时整条丢弃，不留下半截对象", () => {
     const out = normalizeFilters({
-      selection: { groups: ["\\a\\"], tasks: [{ path: "\\a\\" }, { name: "x", path: "\\a\\" }] },
+      selection: { groups: ["\\b\\"], tasks: [{ path: "\\a\\" }, { name: "x", path: "\\a\\" }] },
     });
     expect(out.selection.tasks).toEqual([{ path: "\\a\\", name: "x" }]);
   });
@@ -72,7 +72,7 @@ describe("Web 存储通道（浏览器演示模式的实际路径）", () => {
     const state = {
       ...defaultFilters(),
       expanded: ["\\", "\\维护\\", "\\维护\\日志\\"],
-      selection: { groups: ["\\维护\\"], tasks: [{ path: "\\维护\\", name: "备份" }] },
+      selection: { groups: ["\\维护\\"], tasks: [{ path: "\\报表\\", name: "周报" }] },
       treeScroll: 240,
     };
 
@@ -81,8 +81,42 @@ describe("Web 存储通道（浏览器演示模式的实际路径）", () => {
 
     expect(back.expanded).toEqual(["\\", "\\维护\\", "\\维护\\日志\\"]);
     expect(back.selection.groups).toEqual(["\\维护\\"]);
-    expect(back.selection.tasks).toEqual([{ path: "\\维护\\", name: "备份" }]);
+    expect(back.selection.tasks).toEqual([{ path: "\\报表\\", name: "周报" }]);
     expect(back.treeScroll).toBe(240);
+  });
+
+  it("旧数据里展开成快照的子任务会被清掉，只留任务组规则", async () => {
+    const legacy = {
+      ...defaultFilters(),
+      selection: {
+        groups: ["\\维护\\"],
+        excluded: [],
+        tasks: [
+          { path: "\\维护\\", name: "备份" },
+          { path: "\\维护\\日志\\", name: "清理" },
+          { path: "\\报表\\", name: "周报" },
+        ],
+      },
+    };
+
+    await saveFilters(legacy);
+
+    const onDisk = JSON.parse(localStorage.getItem(WEB_KEY));
+    expect(onDisk.selection.groups).toEqual(["\\维护\\"]);
+    expect(onDisk.selection.tasks).toEqual([{ path: "\\报表\\", name: "周报" }]);
+    expect((await loadFilters()).selection.tasks).toEqual([{ path: "\\报表\\", name: "周报" }]);
+  });
+
+  it("排除规则与任务组一起落盘，读回来仍然生效", async () => {
+    await saveFilters({
+      ...defaultFilters(),
+      selection: { groups: ["\\a\\"], excluded: ["\\a\\skip\\"], tasks: [] },
+    });
+    expect((await loadFilters()).selection).toEqual({
+      groups: ["\\a\\"],
+      excluded: ["\\a\\skip\\"],
+      tasks: [],
+    });
   });
 
   it("反复修改不会把之前存的状态冲掉", async () => {

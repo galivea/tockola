@@ -94,6 +94,72 @@ test.describe("勾选筛选", () => {
     ).toMatchObject({ indeterminate: true });
   });
 
+  test("勾选任务组只落盘组路径，后加的子任务自动进入筛选", async ({ page }) => {
+    const group = await firstNonRootGroup(page);
+    await groupCb(page, group).check();
+
+    const saved = await savedFilters(page);
+    expect(saved.selection.groups).toContain(group);
+    // A ticked folder must not be persisted as a snapshot of its tasks.
+    expect(saved.selection.tasks).toEqual([]);
+
+    // Add a task to that folder *after* it was ticked, then refresh the list.
+    // This is the case the old snapshot-based selection got wrong.
+    const name = "Dynamic Child";
+    await page.evaluate(async ({ folder, taskName }) => {
+      const api = await import("/src/lib/api.js");
+      await api.saveTask({
+        originalName: "",
+        originalPath: "",
+        name: taskName,
+        path: folder,
+        config: {
+          settings: { enabled: true },
+          actions: [{ type: "exec", command: "cmd.exe" }],
+        },
+      });
+    }, { folder: group, taskName: name });
+
+    await page.locator('[data-testid="query-tasks"]').click();
+    await expect
+      .poll(async () => rows(page).filter({ hasText: name }).count(), { timeout: 10_000 })
+      .toBe(1);
+
+    // The tree derives its checkbox from the folder rule, not a saved task list.
+    await expect(
+      page.locator(`[data-testid="tree-task-cb"][data-name="${name}"]`)
+    ).toBeChecked();
+
+    const after = await savedFilters(page);
+    expect(after.selection.tasks).toEqual([]);
+    expect(after.selection.groups).toContain(group);
+  });
+
+  test("取消父组覆盖下的子任务组，落盘排除规则而不是子任务快照", async ({ page }) => {
+    const parent = await firstNonRootGroup(page);
+    await groupRow(page, parent).hover();
+    await groupOp(page, parent, "add").first().click();
+    await page.locator('[data-testid="folder-name-input"]').fill("排除测试组");
+    await page.locator('[data-testid="folder-confirm"]').click();
+    const sub = `${parent}排除测试组\\`;
+    await expect(groupCb(page, sub)).toHaveCount(1);
+
+    await groupCb(page, parent).check();
+    await expect(groupCb(page, sub)).toBeChecked();
+    await groupCb(page, sub).uncheck();
+
+    const saved = await savedFilters(page);
+    expect(saved.selection.groups).toContain(parent);
+    expect(saved.selection.excluded).toContain(sub);
+    expect(saved.selection.tasks).toEqual([]);
+
+    // Re-ticking lifts the exclusion without piling up duplicate rules.
+    await groupCb(page, sub).check();
+    const restored = await savedFilters(page);
+    expect(restored.selection.excluded).toEqual([]);
+    expect(restored.selection.groups).toContain(parent);
+  });
+
 });
 
 test.describe("任务名称悬停", () => {

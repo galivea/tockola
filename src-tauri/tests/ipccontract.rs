@@ -19,6 +19,8 @@
 //! serialization is covered by the two cases below (JS payload -> command
 //! input, and frontend/backend command-name alignment).
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Value};
 
 use tockola_lib::tasks::{
@@ -221,6 +223,153 @@ fn c0b_frontend_payload_deserializes() {
     }))
     .expect("ProbeRunTimesInput failed to deserialize");
     assert_eq!(probe.count, 3);
+}
+
+/// Extract the parameter names of a `#[tauri::command]` function from tasks.rs.
+/// Reads the source rather than a hand-maintained list so a renamed parameter
+/// cannot quietly drift from the frontend payload.
+fn backend_command_params(tasks_rs: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for block in tasks_rs.split("#[tauri::command]").skip(1) {
+        let Some(fn_at) = block.find("fn ") else { continue };
+        let after = &block[fn_at + "fn ".len()..];
+        let Some(open) = after.find('(') else { continue };
+        let name = after[..open].trim().to_string();
+        let Some(close) = after[open + 1..].find(')') else { continue };
+        let args = &after[open + 1..open + 1 + close];
+        let params = args
+            .split(',')
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(|p| p.split(':').next().unwrap_or("").trim().trim_start_matches("mut ").to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        out.insert(name, params);
+    }
+    out
+}
+
+/// Extract the top-level payload keys of `invoke("cmd", { ... })` in api.js.
+/// Tauri maps JS camelCase keys to Rust snake_case parameters; we compare after
+/// normalizing to snake_case so `originalName` matches `original_name`.
+fn to_snake(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 { out.push('_'); }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn frontend_invoke_payloads(api_js: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for (i, _) in api_js.match_indices("invoke(") {
+        let rest = api_js[i + "invoke(".len()..].trim_start();
+        let quote = match rest.as_bytes().first() {
+            Some(b'"') => b'"',
+            Some(b'\'') => b'\'',
+            _ => continue,
+        };
+        let Some(end) = rest[1..].find(quote as char) else { continue };
+        let name = rest[1..1 + end].to_string();
+        let after = rest[1 + end + 1..]
+            .trim_start()
+            .trim_start_matches(',')
+            .trim_start();
+        let keys = if let Some(obj) = after.strip_prefix('{') {
+            // Collect top-level keys only, whether written as `key: value` or
+            // shorthand `{ key }`. Skip values (including nested object literals
+            // like `input: { name, count, config }`) until the next top-level comma.
+            let mut depth = 0usize;
+            let mut in_value = false;
+            let mut keys: Vec<String> = Vec::new();
+            let mut cur = String::new();
+            for ch in obj.chars() {
+                match ch {
+                    '{' | '[' | '(' => depth += 1,
+                    '}' | ']' | ')' => {
+                        if depth == 0 {
+                            if !in_value && !cur.is_empty() {
+                                keys.push(std::mem::take(&mut cur));
+                            }
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    ':' if depth == 0 => {
+                        if !cur.is_empty() {
+                            keys.push(std::mem::take(&mut cur));
+                        }
+                        in_value = true;
+                    }
+                    ',' if depth == 0 => {
+                        if !in_value && !cur.is_empty() {
+                            keys.push(std::mem::take(&mut cur));
+                        }
+                        in_value = false;
+                    }
+                    c if depth == 0 && !in_value && (c.is_ascii_alphanumeric() || c == '_' || c == '$') => {
+                        cur.push(c);
+                    }
+                    _ => {}
+                }
+            }
+            keys.into_iter()
+                .map(|t| to_snake(t.trim_matches('"')))
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        out.insert(name, keys);
+    }
+    out
+}
+
+#[test]
+fn c0c_frontend_payload_keys_match_backend_params() {
+    // The command-name test (c0) guards the function name; this guards the
+    // argument names. A renamed payload key fails IPC deserialization at runtime
+    // and shows up as "clicking save does nothing" — invisible to demo data.
+    let root = ["../src/lib/api.js", "src/lib/api.js", "../../src/lib/api.js"]
+        .iter()
+        .map(std::path::Path::new)
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("cannot find src/lib/api.js"));
+    let api_js = std::fs::read_to_string(root).expect("read api.js");
+    let tasks_rs = [
+        "src/tasks.rs",
+        "../src-tauri/src/tasks.rs",
+        "src-tauri/src/tasks.rs",
+    ]
+    .iter()
+    .map(std::path::Path::new)
+    .find(|p| p.is_file())
+    .unwrap_or_else(|| panic!("cannot find src-tauri/src/tasks.rs"));
+    let tasks_rs = std::fs::read_to_string(tasks_rs).expect("read tasks.rs");
+
+    let front = frontend_invoke_payloads(&api_js);
+    let back = backend_command_params(&tasks_rs);
+    assert!(front.len() > 10, "parsed too few frontend invokes: {front:?}");
+    assert!(back.len() > 10, "parsed too few backend commands: {back:?}");
+
+    for (cmd, keys) in &front {
+        let params = back.get(cmd).unwrap_or_else(|| {
+            panic!("frontend invokes `{cmd}` but tasks.rs has no command with that name")
+        });
+        let mut k = keys.clone();
+        let mut p = params.clone();
+        k.sort();
+        p.sort();
+        assert_eq!(
+            k, p,
+            "payload key mismatch for `{cmd}`: api.js sends {k:?}, tasks.rs expects {p:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

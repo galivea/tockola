@@ -22,8 +22,8 @@
     onScrollChange,
   } = $props();
 
-  // Ticking a folder ticks every task beneath it, so what really drives the list is the
-  // set of "selected tasks"
+  // A ticked folder is a path rule covering its whole subtree; the count only
+  // reports how many rules and individually ticked tasks are in play.
   const pickedCount = $derived(
     (selection?.groups?.length ?? 0) + (selection?.tasks?.length ?? 0)
   );

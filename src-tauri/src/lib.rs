@@ -13,78 +13,142 @@ mod taskio;
 
 use std::sync::Mutex;
 
+use serde::Deserialize;
 use tauri::{
     menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
-    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, State,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State,
 };
 
-/// Handle to the system tray so its menu can be rebuilt when the UI language
-/// changes. Stored in app state; the tray lives for the whole process.
-struct TrayHandle(Mutex<Option<TrayIcon<tauri::Wry>>>);
+const MAIN_WINDOW: &str = "main";
+const TRAY_ID: &str = "main";
+const CLOSE_QUIT: &str = "quit";
+const CLOSE_TRAY: &str = "tray";
+
+/// Native tray labels come from the frontend i18n pack. English is the
+/// bootstrap value; the real locale arrives in `set_tray_locale` right after
+/// the webview starts. Keeping the strings on the JS side avoids a second,
+/// silently divergent translation table in Rust.
+#[derive(Clone, Deserialize)]
+struct TrayLabelsInput {
+    show: String,
+    hide: String,
+    quit: String,
+    language: String,
+}
+
+#[derive(Clone)]
+struct TrayLabels {
+    show: String,
+    hide: String,
+    quit: String,
+    language: String,
+}
+
+impl Default for TrayLabels {
+    fn default() -> Self {
+        Self {
+            show: "Show Window".into(),
+            hide: "Hide Window".into(),
+            quit: "Quit Tockola".into(),
+            language: "Language".into(),
+        }
+    }
+}
 
 /// User preference for what the window-close action does. Frontend sets it
 /// ("quit" | "tray"); Rust honors it on CloseRequested. Default is "quit" so
 /// the X button closes the app unless the user opts into minimize-to-tray.
-/// `explicit_quit` is raised by the tray's "Quit Tockola" item so the
-/// ExitRequested guard below still lets an intentional quit through even when
-/// the close behavior is "tray".
+/// `explicit_quit` is raised by the tray's Quit item so the ExitRequested
+/// guard still lets an intentional quit through even when close behavior is
+/// "tray".
 struct AppPrefs {
     close_behavior: Mutex<String>,
     explicit_quit: Mutex<bool>,
+    tray_labels: Mutex<TrayLabels>,
 }
 
-/// Tray menu copy for a given locale. English is the fallback and the source of
-/// truth; Chinese mirrors the frontend pack. These strings are independent of the
-/// JS i18n dict because the native menu is built in Rust.
-fn tray_labels(locale: &str) -> (&'static str, &'static str, &'static str) {
-    match locale {
-        "zh" => ("显示窗口", "退出 Tockola", "语言"),
-        _ => ("Show Window", "Quit Tockola", "Language"),
+fn normalize_close_behavior(value: &str) -> &'static str {
+    if value == CLOSE_TRAY {
+        CLOSE_TRAY
+    } else {
+        CLOSE_QUIT
     }
 }
 
-/// Build a fresh tray menu for `locale`, with a Language submenu (English /
-/// 简体中文) whose active entry is checked.
+/// Build a tray menu from the current labels. `locale` only selects which
+/// language entry is checked; the visible text is owned by the frontend.
 fn build_tray_menu<M: tauri::Manager<tauri::Wry>>(
     app: &M,
     locale: &str,
-) -> tauri::menu::Menu<tauri::Wry> {
-    let (show_text, quit_text, lang_text) = tray_labels(locale);
-    let show_i = MenuItemBuilder::with_id("show", show_text)
-        .build(app)
-        .expect("build tray show item");
-    let quit_i = MenuItemBuilder::with_id("quit", quit_text)
-        .build(app)
-        .expect("build tray quit item");
+    labels: &TrayLabels,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let show_i = MenuItemBuilder::with_id("show", labels.show.clone())
+        .build(app)?;
+    let hide_i = MenuItemBuilder::with_id("hide", labels.hide.clone())
+        .build(app)?;
+    let quit_i = MenuItemBuilder::with_id("quit", labels.quit.clone())
+        .build(app)?;
     let en_i = CheckMenuItemBuilder::with_id("lang-en", "English")
         .checked(locale == "en")
-        .build(app)
-        .expect("build tray language item");
+        .build(app)?;
     let zh_i = CheckMenuItemBuilder::with_id("lang-zh", "简体中文")
         .checked(locale == "zh")
-        .build(app)
-        .expect("build tray language item");
-    let lang_sub = SubmenuBuilder::new(app, lang_text)
+        .build(app)?;
+    let lang_sub = SubmenuBuilder::new(app, labels.language.clone())
         .items(&[&en_i, &zh_i])
-        .build()
-        .expect("build tray language submenu");
+        .build()?;
     MenuBuilder::new(app)
         .item(&show_i)
+        .item(&hide_i)
         .separator()
         .item(&lang_sub)
         .separator()
         .item(&quit_i)
         .build()
-        .expect("build tray menu")
 }
 
-/// Rebuild the tray menu in the chosen locale. Called from the frontend whenever
-/// the UI language changes (and once at startup).
+/// One place that brings the main window back, from a minimized, hidden or
+/// tray-parked state. Left-clicking the tray never hides the window: hiding is
+/// an explicit action (close-to-tray or the Hide menu item). This is the
+/// behavior users expect from every tray app and avoids a toggle getting out
+/// of sync with the real window state.
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Rebuild the tray menu when the UI language changes. Called from the frontend
+/// once at startup and on every locale switch.
 #[tauri::command]
-fn set_tray_locale(app: tauri::AppHandle, state: tauri::State<TrayHandle>, locale: String) {
-    let menu = build_tray_menu(&app, locale.trim());
-    if let Some(tray) = state.0.lock().expect("tray lock").as_ref() {
+fn set_tray_locale(
+    app: AppHandle,
+    state: State<AppPrefs>,
+    locale: String,
+    labels: TrayLabelsInput,
+) {
+    let locale = locale.trim().to_string();
+    let next = TrayLabels {
+        show: labels.show,
+        hide: labels.hide,
+        quit: labels.quit,
+        language: labels.language,
+    };
+    match state.tray_labels.lock() {
+        Ok(mut current) => *current = next.clone(),
+        Err(e) => {
+            eprintln!("failed to store tray labels: {e}");
+            return;
+        }
+    }
+    let Ok(menu) = build_tray_menu(&app, &locale, &next) else {
+        eprintln!("failed to build tray menu");
+        return;
+    };
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
         if let Err(e) = tray.set_menu(Some(menu)) {
             eprintln!("failed to update tray menu: {e}");
         }
@@ -95,8 +159,68 @@ fn set_tray_locale(app: tauri::AppHandle, state: tauri::State<TrayHandle>, local
 /// tray on close; anything else (including the default) closes the app.
 #[tauri::command]
 fn set_close_behavior(state: State<AppPrefs>, behavior: String) {
-    let value = if behavior == "tray" { "tray" } else { "quit" }.to_string();
-    *state.close_behavior.lock().expect("prefs lock") = value;
+    let value = normalize_close_behavior(&behavior);
+    if let Ok(mut current) = state.close_behavior.lock() {
+        *current = value.to_string();
+    }
+}
+
+/// Tray setup is best-effort: a missing icon or a failed native registration
+/// must never stop the main window from opening. The app stays fully usable
+/// without a tray icon.
+fn install_tray(app: &AppHandle) {
+    let Some(icon) = app.default_window_icon().cloned() else {
+        eprintln!("default window icon missing; skipping tray setup");
+        return;
+    };
+    let labels = app
+        .try_state::<AppPrefs>()
+        .and_then(|prefs| prefs.tray_labels.lock().ok().map(|l| l.clone()))
+        .unwrap_or_default();
+    let Ok(menu) = build_tray_menu(app, "en", &labels) else {
+        eprintln!("failed to build initial tray menu; skipping tray setup");
+        return;
+    };
+    let result = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip("Tockola")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_main_window(app),
+            "hide" => {
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+                    let _ = window.hide();
+                }
+            }
+            "quit" => {
+                if let Ok(mut flag) = app.state::<AppPrefs>().explicit_quit.lock() {
+                    *flag = true;
+                }
+                app.exit(0);
+            }
+            "lang-en" => {
+                let _ = app.emit("tray-set-locale", "en");
+            }
+            "lang-zh" => {
+                let _ = app.emit("tray-set-locale", "zh");
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app);
+    if let Err(e) = result {
+        eprintln!("failed to install system tray: {e}");
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -151,71 +275,15 @@ pub fn run() {
                     }
                 }
             }
-            // System tray: a persistent icon with a context menu (show / language
-            // / quit) and click-to-toggle. The app keeps running in the background;
-            // the window only hides to the tray on close (see on_window_event below),
-            // so the task state and COM handles stay alive.
-            let icon = app
-                .default_window_icon()
-                .cloned()
-                .expect("a window icon must be configured for the tray");
-            let menu = build_tray_menu(app, "en");
-            let tray = TrayIconBuilder::new()
-                .icon(icon)
-                .tooltip("Tockola")
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
-                    "quit" => {
-                        // Mark the exit as intentional so the ExitRequested
-                        // guard keeps the app alive only for tray-minimized
-                        // closes, not for an explicit quit from the tray.
-                        if let Ok(mut flag) = app.state::<AppPrefs>().explicit_quit.lock() {
-                            *flag = true;
-                        }
-                        app.exit(0);
-                    }
-                    // Picking a language from the tray menu switches the whole UI.
-                    "lang-en" => {
-                        let _ = app.emit("tray-set-locale", "en");
-                    }
-                    "lang-zh" => {
-                        let _ = app.emit("tray-set-locale", "zh");
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("main") {
-                            if w.is_visible().unwrap_or(false) {
-                                let _ = w.hide();
-                            } else {
-                                let _ = w.unminimize();
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                        }
-                    }
-                })
-                .build(app)?;
-            app.manage(TrayHandle(Mutex::new(Some(tray))));
             app.manage(AppPrefs {
-                close_behavior: Mutex::new("quit".to_string()),
+                close_behavior: Mutex::new(CLOSE_QUIT.to_string()),
                 explicit_quit: Mutex::new(false),
+                tray_labels: Mutex::new(TrayLabels::default()),
             });
+            install_tray(app.handle());
+            // Guarantee the contract "launching shows the main window" even if
+            // a previous session left a hidden state somewhere in the OS.
+            show_main_window(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -224,13 +292,13 @@ pub fn run() {
             //   - "tray": park the window in the tray, keep running.
             //   - "quit" (default): let it close so the process exits.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let behavior = window
-                    .state::<AppPrefs>()
-                    .close_behavior
-                    .lock()
-                    .expect("prefs lock")
-                    .clone();
-                if behavior != "tray" {
+                let Some(prefs) = window.try_state::<AppPrefs>() else {
+                    return;
+                };
+                let Ok(behavior) = prefs.close_behavior.lock() else {
+                    return;
+                };
+                if behavior.as_str() != CLOSE_TRAY {
                     return;
                 }
                 let _ = window.hide();
@@ -241,19 +309,48 @@ pub fn run() {
         // mode the CloseRequested handler hides the window (it is never
         // destroyed), so Tauri would otherwise treat "no windows left" as a
         // request to exit and drop the tray. We veto that exit — but only when
-        // the user has NOT explicitly chosen Quit from the tray (see the
-        // `explicit_quit` flag above), so the tray's "Quit Tockola" still closes
-        // cleanly.
+        // the user has NOT explicitly chosen Quit from the tray, so Quit still
+        // closes cleanly.
         .build(tauri::generate_context!())
-        .expect("failed to start Task Scheduler")
+        .expect("failed to start Tockola")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                let prefs = app.state::<AppPrefs>();
-                let behavior = prefs.close_behavior.lock().expect("prefs lock").clone();
-                let quitting = *prefs.explicit_quit.lock().expect("prefs lock");
-                if behavior == "tray" && !quitting {
+                let Some(prefs) = app.try_state::<AppPrefs>() else {
+                    return;
+                };
+                let Ok(behavior) = prefs.close_behavior.lock() else {
+                    return;
+                };
+                let quitting = prefs
+                    .explicit_quit
+                    .lock()
+                    .map(|flag| *flag)
+                    .unwrap_or(true);
+                if behavior.as_str() == CLOSE_TRAY && !quitting {
                     api.prevent_exit();
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_behavior_only_accepts_known_values() {
+        assert_eq!(normalize_close_behavior(CLOSE_TRAY), CLOSE_TRAY);
+        assert_eq!(normalize_close_behavior(CLOSE_QUIT), CLOSE_QUIT);
+        assert_eq!(normalize_close_behavior(""), CLOSE_QUIT);
+        assert_eq!(normalize_close_behavior("Tray"), CLOSE_QUIT);
+    }
+
+    #[test]
+    fn bootstrap_tray_labels_are_english() {
+        let labels = TrayLabels::default();
+        assert_eq!(labels.show, "Show Window");
+        assert_eq!(labels.hide, "Hide Window");
+        assert_eq!(labels.quit, "Quit Tockola");
+        assert_eq!(labels.language, "Language");
+    }
 }

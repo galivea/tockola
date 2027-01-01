@@ -10,10 +10,17 @@
  * the WebView cache directory, gets wiped by system cache cleanup, and is lost
  * wholesale when a Tauri upgrade changes the webview origin.
  *
- * The left tree is a checkbox multi-select:
- *   selection.groups = [folder path, ...]  a ticked folder includes every
- *                                          subfolder and task beneath it
- *   selection.tasks  = [{ path, name }]    a ticked task shows only that one
+ * The left tree is a checkbox multi-select, stored as rules rather than a
+ * snapshot of the tasks that happened to exist when a folder was ticked:
+ *   selection.groups   = [folder path, ...]  include rules; a folder covers its
+ *                                            whole subtree, including tasks
+ *                                            created after the tick
+ *   selection.excluded = [folder path, ...]  subtract rules; unticking a child
+ *                                            of a ticked parent excludes that
+ *                                            branch without enumerating tasks
+ *   selection.tasks    = [{ path, name }]    only individually ticked tasks
+ * Expanding a ticked folder into a task list would freeze the selection in
+ * time, so normalization also strips any such legacy entries on load/save.
  * expanded = folder paths expanded in the left tree, treeScroll = its scroll
  * offset. visibleGroups = folders ticked under "display config"; an empty
  * array means no restriction, show everything.
@@ -25,6 +32,7 @@
  */
 
 import { isTauri } from "./api.js";
+import { compactGroups, isPathUnder } from "./utils.js";
 
 // Drag limits for the left panel. The low end keeps the tree readable, the high
 // end only has to stop nonsense numbers from a hand-edited file.
@@ -45,7 +53,7 @@ const LEGACY_V2 = "rhyzal.filters.v2";
 const LEGACY_V1 = "rhyzal.filters.v1";
 
 export function defaultSelection() {
-  return { groups: [], tasks: [] };
+  return { groups: [], excluded: [], tasks: [] };
 }
 
 export function defaultFilters() {
@@ -114,13 +122,22 @@ function asSort(raw) {
   };
 }
 
-/** Normalize the structure (tolerates legacy data with missing fields). */
+/** Normalize the structure (tolerates legacy data with missing fields).
+ * Older builds expanded a ticked folder into every task beneath it; those
+ * entries are redundant now that the folder path itself is the rule, so they
+ * are dropped here — on load and on every save. */
 function normalizeSelection(raw) {
   const base = defaultSelection();
   if (!raw || typeof raw !== "object") return base;
+  const groups = compactGroups(asPathArray(raw.groups));
+  const excluded = compactGroups(asPathArray(raw.excluded));
+  const covered = (t) =>
+    groups.some((g) => isPathUnder(t.path, g)) &&
+    !excluded.some((g) => isPathUnder(t.path, g));
   return {
-    groups: asPathArray(raw.groups),
-    tasks: asTaskArray(raw.tasks),
+    groups,
+    excluded,
+    tasks: asTaskArray(raw.tasks).filter((t) => !covered(t)),
   };
 }
 
@@ -155,9 +172,13 @@ function migrateV2(saved) {
   const kind = ["all", "group", "task"].includes(sel.kind) ? sel.kind : "all";
   const selection =
     kind === "group"
-      ? { groups: typeof sel.path === "string" ? [sel.path] : [], tasks: [] }
+      ? { groups: typeof sel.path === "string" ? [sel.path] : [], excluded: [], tasks: [] }
       : kind === "task"
-        ? { groups: [], tasks: [{ path: sel.path ?? "\\", name: sel.name ?? "" }] }
+        ? {
+            groups: [],
+            excluded: [],
+            tasks: [{ path: sel.path ?? "\\", name: sel.name ?? "" }],
+          }
         : defaultSelection();
   return {
     ...base,

@@ -33,6 +33,14 @@ async function openEdit(page) {
   return dlg;
 }
 
+async function openCopy(page) {
+  await rows(page).first().locator('button[data-action="copy"]').first().click();
+  const dlg = page.locator('[role="dialog"]').filter({ hasText: "新建任务" });
+  await dlg.waitFor({ state: "visible" });
+  await loaded(page);
+  return dlg;
+}
+
 test.describe("新建任务长页", () => {
   test("五个分区上下排列、同时可见，不分页签", async ({ page }) => {
     const dlg = await openNew(page);
@@ -435,6 +443,45 @@ test.describe("修改任务", () => {
     await loaded(page);
     await expect(page.locator('#sec-actions [data-testid="cmd-input"]').first()).toHaveValue(cmdBefore);
     await expect(page.locator("#sec-identity input").first()).toHaveValue(nameBefore);
+  });
+});
+
+test.describe("复制任务", () => {
+  test("打开的是新增页而不是修改页，并标明来源", async ({ page }) => {
+    const dlg = await openCopy(page);
+    await expect(dlg.locator("h3")).toHaveText("新建任务");
+    await expect(page.locator('[data-testid="copy-from"]')).toBeVisible();
+    // 运行信息是编辑页专属；复制件还没跑过，不该有
+    await expect(dlg.locator(".meta")).toHaveCount(0);
+  });
+
+  test("名称是唯一副本名，配置来自源任务", async ({ page }) => {
+    const srcName = (await rows(page).first().locator(".wx-cell").first().textContent())?.trim() || "";
+
+    // 先记下源任务的命令行作为基准
+    await rows(page).first().locator('button[data-action="edit"]').first().click();
+    await loaded(page);
+    const cmdBefore = await page.locator('#sec-actions [data-testid="cmd-input"]').first().inputValue();
+    expect(cmdBefore.length).toBeGreaterThan(0);
+    await page.locator('[role="dialog"] .close').first().click();
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+
+    await openCopy(page);
+    const copyName = await page.locator('[data-testid="edit-name"]').inputValue();
+    expect(copyName).not.toBe(srcName);
+    expect(copyName).toContain("（副本）");
+    await expect(page.locator('#sec-actions [data-testid="cmd-input"]').first()).toHaveValue(cmdBefore);
+  });
+
+  test("保存复制件会新增任务，不会覆盖源任务", async ({ page }) => {
+    const srcName = (await rows(page).first().locator(".wx-cell").first().textContent())?.trim() || "";
+    const before = await rows(page).count();
+
+    await openCopy(page);
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    await expect(rows(page)).toHaveCount(before + 1);
+    await expect(rows(page).filter({ hasText: srcName }).first()).toBeVisible();
   });
 });
 

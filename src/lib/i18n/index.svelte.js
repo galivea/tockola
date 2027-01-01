@@ -36,10 +36,18 @@ export function getLocale() {
   return state.locale;
 }
 
-/** Push the active locale to the native tray menu (desktop only; no-op in web). */
+/** Push the active locale and its tray labels to the native menu (desktop only). */
 let traySynced = false;
 function syncTray(locale) {
-  invoke("set_tray_locale", { locale }).catch(() => {});
+  invoke("set_tray_locale", {
+    locale,
+    labels: {
+      show: plainT("tray.show"),
+      hide: plainT("tray.hide"),
+      quit: plainT("tray.quit"),
+      language: plainT("tray.language"),
+    },
+  }).catch(() => {});
 }
 
 export function setLocale(id) {

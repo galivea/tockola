@@ -443,7 +443,11 @@
 <style>
   .mask {
     position: fixed;
-    inset: 0;
+    /* Keep the window title bar clear: it owns dragging and the window buttons. */
+    top: var(--titlebar-h, 32px);
+    right: 0;
+    bottom: 0;
+    left: 0;
     background: rgba(24, 33, 46, 0.42);
     display: flex;
     align-items: center;

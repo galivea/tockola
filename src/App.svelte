@@ -17,6 +17,10 @@
     collectGroupPaths,
     pruneTree,
     normalizePath,
+    compactGroups,
+    groupCovered,
+    isPathUnder,
+    isTaskSelected,
   } from "./lib/utils.js";
   import {
     defaultFilters,
@@ -42,7 +46,9 @@
   let tasks = $state([]);
   let folders = $state([]);
   let loading = $state(false);
-  let editor = $state(null); // null = new task, an object = edit — same page
+  // null = no dialog. { task } = edit; { task: null } = new; { source } = copy —
+  // all three share the same page
+  let editor = $state(null);
   let pendingDelete = $state(null);
   let folderDialog = $state(null); // { mode, path, name }
   let folderBusy = $state(false);
@@ -116,25 +122,16 @@
   // enabled, plus the folders and tasks ticked in the left tree.
   const visibleTasks = $derived.by(() => {
     const kw = filters.name.trim().toLowerCase();
-    const sel = filters.selection ?? { groups: [], tasks: [] };
-    // The list shows only "selected tasks": ticking a folder already ticks
-    // every task beneath it, so there is no folder-path prefix match here —
-    // what is ticked is what is shown.
-    const groups = (sel.groups ?? []).map((g) => normalizePath(g));
-    const picked = new Set(
-      (sel.tasks ?? []).map((t) => `${normalizePath(t.path)}|${t.name}`)
-    );
-    const hasPick = groups.length > 0 || picked.size > 0;
+    const sel = filters.selection ?? { groups: [], excluded: [], tasks: [] };
+    // Folder paths are live rules, not a snapshot: a task created after the
+    // folder was ticked is matched by its path alone.
     const from = filters.nextRunFrom;
     const to = filters.nextRunTo;
 
     const list = tasks.filter((t) => {
       if (kw && !String(t.name ?? "").toLowerCase().includes(kw)) return false;
 
-      if (hasPick) {
-        const p = normalizePath(t.path);
-        if (!picked.has(`${p}|${t.name}`)) return false;
-      }
+      if (!isTaskSelected(t, sel)) return false;
 
       if (from || to) {
         // Next run looks like "2026-10-16 02:00"; compare on the date part.
@@ -192,6 +189,7 @@
       ...filters,
       selection: {
         groups: [...(filters.selection?.groups ?? [])],
+        excluded: [...(filters.selection?.excluded ?? [])],
         tasks: [...(filters.selection?.tasks ?? [])],
       },
       expanded: [...filters.expanded],
@@ -230,45 +228,47 @@
     notify(paths.length ? t("app.groupVisibleSaved") : t("app.groupAllShown"));
   }
 
-  // Ticking a folder ticks every task beneath it (the list shows only
-  // selected tasks); unticking removes those tasks too, so nothing looks
-  // unticked while still filtering.
-  function handleToggleGroup(path, next, subPaths = []) {
-    const sel = filters.selection ?? { groups: [], tasks: [] };
+  // A ticked folder is a rule, not a snapshot of its tasks: only the folder
+  // path is persisted, so tasks added later are picked up by the path match.
+  // Unticking a child of a ticked parent stores an exclusion rule instead of
+  // enumerating the siblings that should stay visible.
+  function handleToggleGroup(path, next) {
+    const sel = filters.selection ?? { groups: [], excluded: [], tasks: [] };
     let groups = [...(sel.groups ?? [])];
-    let picked = [...(sel.tasks ?? [])];
-
-    const subDirs = new Set(subPaths.filter((x) => typeof x === "string"));
-    const subTasks = new Set(
-      subPaths.filter((x) => Array.isArray(x)).map(([p, n]) => `${normalizePath(p)}|${n}`)
-    );
-    const key = (t) => `${normalizePath(t.path)}|${t.name}`;
+    let excluded = [...(sel.excluded ?? [])];
+    // Individually ticked tasks inside this subtree are governed by the folder
+    // rule from now on, so drop them in both directions.
+    const picked = (sel.tasks ?? []).filter((t) => !isPathUnder(t.path, path));
 
     if (next) {
-      if (!groups.includes(path)) groups = [...groups, path];
-      // Tick every task under the folder, one by one.
-      const have = new Set(picked.map(key));
-      const add = subPaths
-        .filter((x) => Array.isArray(x))
-        .map(([p, n]) => ({ path: normalizePath(p), name: n }))
-        .filter((t) => !have.has(key(t)));
-      picked = [...picked, ...add];
-      // Subfolders ticked separately inside the subtree are redundant; drop
-      // them to keep the semantics clean.
-      if (subDirs.size) groups = groups.filter((g) => g === path || !subDirs.has(g));
+      // An ancestor already covering this folder is enough — keep the rules
+      // minimal so a later untick of this folder stays unambiguous.
+      if (!groupCovered(path, groups)) groups = [...groups, path];
+      groups = compactGroups(groups);
+      // Re-ticking lifts any exclusion on this branch (or on its ancestors).
+      excluded = excluded.filter(
+        (e) => !isPathUnder(e, path) && !isPathUnder(path, e)
+      );
       if (!filters.expanded.includes(path)) {
         filters.expanded = [...filters.expanded, path];
       }
     } else {
-      groups = groups.filter((g) => !subDirs.has(g));
-      picked = picked.filter((t) => !subTasks.has(key(t)));
+      groups = groups.filter((g) => !isPathUnder(g, path));
+      // Still covered by an ancestor? Then this is an exclusion, not a removal.
+      if (groupCovered(path, groups)) {
+        excluded = compactGroups([...excluded, path]);
+      } else {
+        excluded = excluded.filter(
+          (e) => !isPathUnder(e, path) && !isPathUnder(path, e)
+        );
+      }
     }
 
-    filters.selection = { groups, tasks: picked };
+    filters.selection = { groups, excluded, tasks: picked };
   }
 
   function handleToggleTask(task, next) {
-    const sel = filters.selection ?? { groups: [], tasks: [] };
+    const sel = filters.selection ?? { groups: [], excluded: [], tasks: [] };
     let picked = [...(sel.tasks ?? [])];
     const key = (t) => `${normalizePath(t.path)}|${t.name}`;
     if (next) {
@@ -276,7 +276,11 @@
     } else {
       picked = picked.filter((t) => key(t) !== key(task));
     }
-    filters.selection = { groups: [...(sel.groups ?? [])], tasks: picked };
+    filters.selection = {
+      groups: [...(sel.groups ?? [])],
+      excluded: [...(sel.excluded ?? [])],
+      tasks: picked,
+    };
   }
 
   // ---- Create / rename / delete folders ----
@@ -307,15 +311,20 @@
         notify(t("app.folderRenamed", { path: newPath }));
         // Selections that touch the old path follow the rename, or filtering
         // breaks.
+        const rename = (p) =>
+          p === dlg.path || p.startsWith(dlg.path)
+            ? newPath + p.slice(dlg.path.length)
+            : p;
+        const renameTask = (t) => {
+          const p = normalizePath(t.path);
+          return p === dlg.path || p.startsWith(dlg.path)
+            ? { ...t, path: newPath + p.slice(dlg.path.length) }
+            : t;
+        };
         filters.selection = {
-          groups: (filters.selection?.groups ?? []).map((g) =>
-            g === dlg.path || g.startsWith(dlg.path) ? newPath + g.slice(dlg.path.length) : g
-          ),
-          tasks: (filters.selection?.tasks ?? []).map((t) =>
-            t.path === dlg.path || normalizePath(t.path).startsWith(dlg.path)
-              ? { ...t, path: newPath + normalizePath(t.path).slice(dlg.path.length) }
-              : t
-          ),
+          groups: (filters.selection?.groups ?? []).map(rename),
+          excluded: (filters.selection?.excluded ?? []).map(rename),
+          tasks: (filters.selection?.tasks ?? []).map(renameTask),
         };
         filters.expanded = dedupe([
           ...filters.expanded.map((p) =>
@@ -328,6 +337,7 @@
         const gone = (p) => p === dlg.path || p.startsWith(dlg.path);
         filters.selection = {
           groups: (filters.selection?.groups ?? []).filter((g) => !gone(g)),
+          excluded: (filters.selection?.excluded ?? []).filter((g) => !gone(g)),
           tasks: (filters.selection?.tasks ?? []).filter((t) => !gone(normalizePath(t.path))),
         };
         filters.expanded = filters.expanded.filter((p) => !gone(p));
@@ -448,6 +458,25 @@
 
   function handleCreate() {
     editor = { task: null, mode: "full" };
+  }
+
+  // Duplicating opens the *new task* page: the config sections are read from the
+  // source task, but originalName stays empty, so saving registers a second task
+  // instead of overwriting the source. Windows task names are unique within a
+  // folder, so the copy must not reuse the source name.
+  function copyNameFor(row) {
+    const folder = row.path ?? "\\";
+    const base = `${row.name}${t("editor.copySuffix")}`;
+    const taken = new Set(tasks.map((x) => `${x.path ?? "\\"}|${x.name}`));
+    let candidate = base;
+    for (let n = 2; taken.has(`${folder}|${candidate}`); n++) {
+      candidate = `${base} ${n}`;
+    }
+    return candidate;
+  }
+
+  function handleCopy(row) {
+    editor = { task: null, source: row, initialName: copyNameFor(row), mode: "full" };
   }
 
   // The update itself is asked for before anything is downloaded; see lib/updater.js.
@@ -722,6 +751,7 @@
         onRun={handleRun}
         onStop={handleStop}
         onHistory={handleHistory}
+        onCopy={handleCopy}
         onEdit={handleEdit}
         onRemove={handleRemove}
         onUpdateInfo={handleUpdateInfo}
@@ -747,6 +777,8 @@
   {#if editor}
     <TaskEditor
       task={editor.task}
+      source={editor.source}
+      initialName={editor.initialName}
       {defaultPath}
       groupTree={groupTree.root}
       onClose={() => (editor = null)}
@@ -1056,7 +1088,11 @@
 
   .mask {
     position: fixed;
-    inset: 0;
+    /* Keep the window title bar clear: it owns dragging and the window buttons. */
+    top: var(--titlebar-h, 32px);
+    right: 0;
+    bottom: 0;
+    left: 0;
     background: rgba(24, 33, 46, 0.42);
     display: flex;
     align-items: center;
